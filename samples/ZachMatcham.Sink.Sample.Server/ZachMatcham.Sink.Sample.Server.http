@@ -1,0 +1,21 @@
+@host = http://localhost:5080
+@scope = demo
+@token = replace-with-a-long-random-development-token
+
+POST {{host}}/sink/v1/handshake
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "scope": "{{scope}}",
+  "minProtocolVersion": 1,
+  "maxProtocolVersion": 1,
+  "applicationVersion": "1.0.0",
+  "databaseSchemaVersion": 1,
+  "payloadSchemas": [
+    { "aggregateType": "Inventory", "minVersion": 1, "maxVersion": 1 },
+    { "aggregateType": "Quote", "minVersion": 1, "maxVersion": 1 }
+  ],
+  "cursor": null,
+  "capabilities": []
+}

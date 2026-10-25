@@ -1,0 +1,33 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <LangVersion>latest</LangVersion>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <IsPackable>false</IsPackable>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="coverlet.collector" Version="6.0.4"/>
+        <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.0"/>
+        <PackageReference Include="NUnit" Version="4.3.2"/>
+        <PackageReference Include="NUnit.Analyzers" Version="4.7.0"/>
+        <PackageReference Include="NUnit3TestAdapter" Version="5.0.0"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <Using Include="NUnit.Framework"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="../../src/ZachMatcham.Sink.Sqlite/ZachMatcham.Sink.Sqlite.csproj"/>
+        <ProjectReference Include="../../src/ZachMatcham.Sink.Postgres/ZachMatcham.Sink.Postgres.csproj"/>
+        <ProjectReference Include="../../src/ZachMatcham.Sink.Files/ZachMatcham.Sink.Files.csproj"/>
+        <ProjectReference Include="../../src/ZachMatcham.Sink.Http/ZachMatcham.Sink.Http.csproj"/>
+        <ProjectReference Include="../../src/ZachMatcham.Sink.AspNetCore/ZachMatcham.Sink.AspNetCore.csproj"/>
+        <ProjectReference Include="../../src/ZachMatcham.Sink.Hosting/ZachMatcham.Sink.Hosting.csproj"/>
+        <ProjectReference Include="../../src/ZachMatcham.Sink.Numbering.Sqlite/ZachMatcham.Sink.Numbering.Sqlite.csproj"/>
+        <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="10.0.13"/>
+    </ItemGroup>
+</Project>

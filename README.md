@@ -1,26 +1,45 @@
 # ZachMatcham.Sink
 
-Offline-first aggregate replication for .NET 10. Applications own business rules,
-payloads and projections; Sink owns durable replication and recovery. The packages
-are currently versioned `1.0.0-preview.1`.
+Sink is an offline-first replication library for .NET 10. Each device keeps a local
+SQLite copy of its data, carries on working while offline, and syncs its changes
+with a PostgreSQL server when it next connects.
+
+Your application stays in charge of its own data: the business rules, the content of
+each record and the tables it reads from. Sink takes care of storing pending changes
+safely, sending them to the server, fetching changes made elsewhere and recovering
+when something fails part-way.
+
+The current version is `1.0.0-preview.1`.
 
 ## Packages
 
-| Package | Responsibility |
+| Package | What it does |
 |---|---|
-| `ZachMatcham.Sink` | Contracts, validation, schema upcasting and one-pass sync engine; no package dependencies |
-| `.Sqlite` | Transactional local edits, frozen outbox, shadows, original bases, drafts and checkpoints |
-| `.Server` | Server handler, scope authorisation and transport-independent server interfaces |
-| `.Postgres` | Authoritative state, durable idempotency inbox, commit-ordered changes and consistent snapshots |
-| `.Http` / `.AspNetCore` | HTTP clients and authenticated endpoint mapping |
-| `.Files` | Verified content-addressed blobs, optional encrypted blobs and signed snapshots |
-| `.Hosting` | Coalesced triggers, periodic reconciliation, retry and observable status |
-| `.Numbering` / `.Numbering.Sqlite` / `.Numbering.Postgres` | Optional idempotent number grants and transactional offline consumption |
+| `ZachMatcham.Sink` | Core contracts, validation, payload schema upgrades and the sync engine. Has no package dependencies. |
+| `.Sqlite` | Local storage on each device: edits, the queue of outgoing changes, the last known server state, drafts and sync progress. |
+| `.Server` | Server-side request handling and scope authorisation, independent of any transport. |
+| `.Postgres` | The server's master copy: current state, protection against duplicate requests, the ordered change log and snapshots. |
+| `.Http` / `.AspNetCore` | HTTP clients and authenticated ASP.NET Core endpoints. |
+| `.Files` | Verified file attachments (blobs), optional encrypted storage and signed snapshots. |
+| `.Hosting` | Background sync: combined sync requests, regular syncing, retries and status reporting. |
+| `.Numbering` / `.Numbering.Sqlite` / `.Numbering.Postgres` | Optional. Gives devices blocks of reference numbers so they can number records while offline. |
+
+## Key terms
+
+- **Aggregate**: a record that is always synced as one unit, such as a quote with its
+  line items. Your application defines it; Sink treats its content as opaque bytes.
+- **Scope**: a dataset shared by a group of users. Each local database syncs one scope.
+- **Operation**: a proposed create, replace or delete of one aggregate.
+- **Outbox**: the local queue of operations waiting to be sent.
+- **Shadow**: the device's copy of the latest server version of an aggregate.
+- **Cursor**: how far a device has read through the server's change log.
+- **Echo**: the server's record of an operation, seen again when the device next pulls.
+- **Blob**: a file attachment, stored separately and identified by its SHA-256 hash.
 
 ## Build and test
 
-Install the .NET 10 SDK, Python 3 and Docker. The tests use a disposable PostgreSQL database;
-never point `SINK_TEST_POSTGRES` at production.
+Install the .NET 10 SDK, Python 3, OpenSSL and Docker. The tests use a throwaway PostgreSQL
+database; never point `SINK_TEST_POSTGRES` at a production database.
 
 ```sh
 docker compose -f compose.tests.yml up -d --wait
@@ -28,29 +47,31 @@ python3 scripts/release.py
 docker compose -f compose.tests.yml down
 ```
 
-The release command runs every test, packages all eleven libraries, and restores them
-into a fresh consumer project to check dependencies and native SQLite persistence.
-It writes packages, symbols and `SHA256SUMS` to `artifacts/1.0.0-preview.1/`.
-NuGet access is required for the clean consumer restore. CI runs the same release
-command and retains its packages; separate Windows and macOS jobs exercise the
-portable core, SQLite and process-crash tests.
+The release script runs every test, packages all eleven libraries, then installs them
+into a fresh project to check their dependencies and confirm SQLite storage works from
+the packaged build. It writes the packages, symbol files and `SHA256SUMS` to
+`artifacts/1.0.0-preview.1/`. The final install step needs access to NuGet. CI runs
+the same script and keeps the packages it produces; separate Windows and macOS jobs
+run the core, SQLite and process-crash tests.
 
-To install the preview from the generated local feed:
+To install the preview from the locally built packages:
 
 ```sh
 dotnet add package ZachMatcham.Sink.Sqlite --version 1.0.0-preview.1 --source /absolute/path/to/artifacts/1.0.0-preview.1
 ```
 
-Keep nuget.org configured for third-party dependencies when restoring your application.
+Keep nuget.org configured as well, so your application can restore third-party
+dependencies.
 
-The default test connection is localhost port 55439, database/user `postgres`,
-password `sink-test-only`. `SINK_TEST_POSTGRES` overrides it. Tests fail if PostgreSQL
-is unavailable; they do not silently replace database tests with mocks.
+By default the tests connect to localhost on port 55439, with database and user
+`postgres` and password `sink-test-only`. Set `SINK_TEST_POSTGRES` to use a different
+connection. If PostgreSQL isn't available the tests fail; they don't quietly swap
+database tests for mocks.
 
 ## Local editing
 
-Initialise a `SqliteReplica` for one scope. The application must save its projection
-and enqueue the full proposed aggregate within the same unit of work:
+Create a `SqliteReplica` for one scope. When the application saves a change, it must
+write its own tables and queue the full updated aggregate in the same transaction:
 
 ```csharp
 await using var uow = await replica.BeginUnitOfWorkAsync(ct);
@@ -60,23 +81,29 @@ await uow.CommitAsync(ct);
 triggers.RequestSync();
 ```
 
-A second edit becomes a dependent operation. An in-flight request is never changed.
-Rejections retain drafts, block dependants and restore the authoritative projection.
-Use `GetConflictAsync`, `ResolveAsync`, `ResolveWithAsync` or `DiscardDraftAsync` for
-explicit resolution. Discard dependent drafts before their prerequisite.
+If an aggregate already has a change waiting to be sent, a further edit is queued as
+a separate operation that depends on the first. A request that has already been sent
+is never altered. If the server rejects a change, the local draft is kept, any edits
+that depend on it are held back, and the application's tables are returned to the
+server's version. Use `GetConflictAsync`, `ResolveAsync`, `ResolveWithAsync` or
+`DiscardDraftAsync` to deal with it. Discard dependent drafts before the draft they
+depend on.
 
-The engine pulls canonical state, uploads verified blobs, pushes eligible operations
-and pulls their echoes. Only a local apply transaction checkpoints a cursor. A
-process-wide and file-backed lease prevents concurrent sync passes for a replica;
-ordinary local editing continues between short database transactions.
+Each sync pass fetches the latest server state, uploads any new attachments, sends
+queued operations and then fetches again to pick up the server's copies of them. Sync
+progress is only saved as part of the local transaction that applies incoming
+changes. A lock (held both in the process and in a file) stops two sync passes running
+against the same replica at once. Local editing can carry on during a pass, because
+each database transaction is kept short.
 
 ## Run the samples
 
-The server and both clients use the same Inventory and Quote aggregate handlers.
-Quote prices remain agreed historical values. The console client and Avalonia client
-can create either domain offline.
+The sample server and both clients use the same Inventory and Quote handlers. A quote
+keeps the price that was agreed at the time; it isn't updated when a product's price
+changes. Both the console client and the Avalonia client can create inventory items
+and quotes while offline.
 
-Create test signing keys outside source control:
+Create test signing keys somewhere outside the repository:
 
 ```sh
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out /tmp/sink-private.pem
@@ -91,7 +118,7 @@ export SINK_SERVER=http://localhost:5080/
 dotnet run --project samples/ZachMatcham.Sink.Sample.Server --no-launch-profile --urls http://localhost:5080
 ```
 
-In another terminal with the client environment variables set:
+Then, in another terminal with the client environment variables set:
 
 ```sh
 dotnet run --project samples/ZachMatcham.Sink.Sample.Inventory -- /tmp/sink-device-a --add --offline
@@ -100,24 +127,29 @@ dotnet run --project samples/ZachMatcham.Sink.Sample.Inventory -- /tmp/sink-devi
 dotnet run --project samples/ZachMatcham.Sink.Sample.Avalonia
 ```
 
-The single-token sample authentication is for development. Production hosts supply
-their identity provider, revocation policy, TLS termination and trusted public keys.
-All endpoints require authentication and authorise each requested scope. Blob stores
-must be partitioned by scope, as demonstrated by the sample server.
+The sample's single shared token is for development only. In production, the host
+application provides its own identity provider, token revocation, TLS and trusted
+public keys. Every endpoint requires authentication and checks that the caller may
+access the requested scope. Blob storage must be kept separate for each scope, as the
+sample server does.
 
-See [architecture](docs/architecture.md), [protocol](docs/protocol.md),
-[recovery](docs/failure-recovery.md), [bootstrap security](docs/bootstrap-security.md)
+Further reading: [architecture](docs/architecture.md), [protocol](docs/protocol.md),
+[failure recovery](docs/failure-recovery.md), [bootstrap security](docs/bootstrap-security.md)
 and [implementation and release checks](docs/implementation-status.md).
 
-## Preview operating limits
+## Preview limits
 
-Aggregate payloads are limited to 1 MiB before JSON/base64 encoding. Put larger
-content in blobs. Each operation may reference up to 1,024 blobs and dependencies;
-protocol text fields are limited to 1,024 characters. HTTP push automatically splits
-requests at 250 operations or 4 MiB. Requests remain idempotent if a connection fails
-between batches. Pull pages are bounded to 4 MiB, and HTTP responses are read with
-a 64 MiB limit before deserialisation.
+- Aggregate payloads are limited to 1 MiB before JSON and base64 encoding. Put larger
+  content in blobs.
+- Each operation can reference up to 1,024 blobs and 1,024 dependencies.
+- Text fields in the protocol are limited to 1,024 characters.
+- HTTP push splits requests automatically at 32 operations or 4 MiB. Requests are
+  safe to retry if the connection drops between batches.
+- Pull pages are limited to 4 MiB, and HTTP responses are limited to 64 MiB before
+  they are read.
 
-Snapshots are signed, bounded documents, intended for modest datasets. See the
-[release checks](docs/implementation-status.md) for tested platforms and remaining
-production qualification work.
+The samples use signed manifests and resumable ZIP bundles for bootstrap and bulk
+attachment downloads. Aggregate types share the same bundle. Catch-up packs up to
+1,024 missing attachments per manifest request, also bounded by total bytes; a
+single missing attachment uses a direct download. See [bulk downloads](docs/bulk-downloads.md)
+for enabling this in other hosts and clients.

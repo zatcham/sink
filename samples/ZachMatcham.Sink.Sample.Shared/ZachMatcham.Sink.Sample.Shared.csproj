@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <IsPackable>false</IsPackable>
+    </PropertyGroup>
+    <ItemGroup>
+        <ProjectReference Include="../../src/ZachMatcham.Sink.Sqlite/ZachMatcham.Sink.Sqlite.csproj"/>
+        <ProjectReference Include="../../src/ZachMatcham.Sink.Server/ZachMatcham.Sink.Server.csproj"/>
+        <ProjectReference Include="../../src/ZachMatcham.Sink.Http/ZachMatcham.Sink.Http.csproj"/>
+        <ProjectReference Include="../../src/ZachMatcham.Sink.Hosting/ZachMatcham.Sink.Hosting.csproj"/>
+    </ItemGroup>
+</Project>
